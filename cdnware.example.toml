@@ -1,5 +1,7 @@
 # Embedded in the binary at build time; edit and rebuild to change defaults.
 cdn = ""
+# Rewrite absolute local asset URLs only for this exact HTTP(S) origin.
+# site_origin = "https://example.com"
 src = "assets"
 dest = "assets-rev"
 

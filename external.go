@@ -855,6 +855,7 @@ func run(settings Settings, client *http.Client) (map[string]string, error) {
 		return nil, err
 	}
 	r.namespace = settings.Namespace
+	r.siteOrigin = settings.SiteOrigin
 	if external != nil {
 		r.googleStyles = external.googleStyles
 		external.stripHints = external.canStripGoogleHints(r)
@@ -874,7 +875,7 @@ func run(settings Settings, client *http.Client) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := useman(manifest, settings.BaseDir, settings.Src, settings.Dest); err != nil {
+	if err := useman(manifest, settings.BaseDir, settings.Src, settings.Dest, settings.SiteOrigin); err != nil {
 		return nil, err
 	}
 	if external != nil {

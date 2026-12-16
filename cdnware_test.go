@@ -216,7 +216,7 @@ func TestUsemanRewritesHTMLJavaScriptAndSrcsetReferences(t *testing.T) {
 <script>new URL("/assets/js/app.js", document.baseURI)</script>`)
 
 	manifest := rev(root, "", "assets", "assets-rev")
-	if err := useman(manifest, root, "assets", "assets-rev"); err != nil {
+	if err := useman(manifest, root, "assets", "assets-rev", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,6 +235,70 @@ func TestUsemanRewritesHTMLJavaScriptAndSrcsetReferences(t *testing.T) {
 	}
 }
 
+func TestAbsoluteAssetURLs(t *testing.T) {
+	const origin = "https://shop.example.com"
+	const path = "/assets/art.jpg"
+	const cdn = "https://cdn.example.com/shop"
+	for _, tc := range []struct {
+		name, siteOrigin, cdn string
+	}{
+		{"origin unknown", "", cdn},
+		{"configured origin", origin + "/", cdn},
+		{"same-origin output", origin, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "cdnware.toml"), `site_origin = "`+tc.siteOrigin+`"`)
+			writeTestFile(t, filepath.Join(root, "assets/art.jpg"), "image")
+			const other = `https://elsewhere.example/assets/art.jpg`
+			const css = `a{background:url(` + origin + path + `)}b{background:url(` + other + `)}`
+			writeTestFile(t, filepath.Join(root, "assets/style.css"), css)
+			index := filepath.Join(root, "index.html")
+			const untouched = `<img src="` + other + `"><img src="//shop.example.com/assets/art.jpg">
+<img src="http://shop.example.com/assets/art.jpg"><img src="/nested/assets/art.jpg">
+<img src="https://shop.example.com:8443/assets/art.jpg"><img src="/assets/art.jpg.webp">`
+			page := func(absolute, relative string) string {
+				return `<meta property="og:image" content="` + absolute + `?v=2#photo">
+<script type="application/ld+json">{"image":"` + absolute + `"}</script>
+<img src="` + relative + `">` + untouched
+			}
+			writeTestFile(t, index, page(origin+path, path))
+			settings, err := loadSettings([]string{"--cdn", tc.cdn, root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := run(settings, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			image := manifest[path]
+			absolute := origin + path
+			if tc.siteOrigin != "" {
+				absolute = image
+				if tc.cdn == "" {
+					absolute = origin + image
+				}
+			}
+			if got := readTestFile(t, index); got != page(absolute, image) {
+				t.Fatalf("unexpected site URLs: %s", got)
+			}
+			sheet := destinationPath(t, root, strings.TrimPrefix(manifest["/assets/style.css"], tc.cdn))
+			if got := readTestFile(t, sheet); got != strings.Replace(css, origin+path, absolute, 1) {
+				t.Fatalf("unexpected stylesheet URLs: %s", got)
+			}
+			assertFilenameMatchesContent(t, sheet)
+		})
+	}
+}
+
+func TestSiteOriginMustBeAnOrigin(t *testing.T) {
+	for _, value := range []string{"example.com", "file:///tmp", "https://user@example.com", "https://example.com/sub", "https://example.com?q", "https://example.com#fragment"} {
+		if _, err := loadSettings([]string{"--config", "-", "--site-origin", value}); err == nil {
+			t.Errorf("accepted invalid site origin %q", value)
+		}
+	}
+}
+
 func TestUsemanLeavesSourceAssetsUnchanged(t *testing.T) {
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "assets/app.js")
@@ -242,7 +306,7 @@ func TestUsemanLeavesSourceAssetsUnchanged(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "assets/icon.svg"), `<svg/>`)
 
 	manifest := rev(root, "", "assets", "assets-rev")
-	if err := useman(manifest, root, "assets", "assets-rev"); err != nil {
+	if err := useman(manifest, root, "assets", "assets-rev", ""); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(sourcePath)

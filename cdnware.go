@@ -31,6 +31,7 @@ var defaultConfig []byte
 // values from explicit empty values.
 type Config struct {
 	Cdn               *string   `toml:"cdn" yaml:"cdn" json:"cdn,omitempty"`
+	SiteOrigin        *string   `toml:"site_origin" yaml:"site_origin" json:"site_origin,omitempty"`
 	Src               *string   `toml:"src" yaml:"src" json:"src,omitempty"`
 	Dest              *string   `toml:"dest" yaml:"dest" json:"dest,omitempty"`
 	RevInclude        *[]string `toml:"rev_include" yaml:"rev_include" json:"rev_include,omitempty"`
@@ -43,6 +44,7 @@ type Config struct {
 type Settings struct {
 	BaseDir           string
 	Cdn               string
+	SiteOrigin        string
 	Namespace         *Namespace
 	Src               string
 	Dest              string
@@ -65,6 +67,7 @@ type revisioner struct {
 	srcDir            string
 	destDir           string
 	cdn               string
+	siteOrigin        string
 	assets            map[string]asset
 	namespace         *Namespace
 	excluded          map[string]string
@@ -257,21 +260,34 @@ func (r *revisioner) isRewritableAsset(path string) bool {
 	return r.rewriteExtensions[strings.ToLower(filepath.Ext(path))]
 }
 
-// referenceIndex ignores matches that are prefixes of longer asset paths.
-func referenceIndex(content, url []byte) int {
+// Match a complete reference, never the suffix of another path or origin.
+// Keep query strings and fragments outside the replacement span.
+func referenceSpan(content, path []byte, siteOrigin string) (int, int) {
 	for offset := 0; offset < len(content); {
-		index := bytes.Index(content[offset:], url)
+		index := bytes.Index(content[offset:], path)
 		if index < 0 {
 			break
 		}
 		index += offset
-		end := index + len(url)
-		if end == len(content) || !isAssetPathByte(content[end]) {
-			return index
+		end := index + len(path)
+		offset = index + 1
+		if end < len(content) && isAssetPathByte(content[end]) {
+			continue
 		}
-		offset = end
+		if referenceStart(content, index) {
+			return index, end
+		}
+		start := index - len(siteOrigin)
+		if siteOrigin != "" && path[0] == '/' && start >= 0 && referenceStart(content, start) &&
+			bytes.EqualFold(content[start:index], []byte(siteOrigin)) {
+			return start, end
+		}
 	}
-	return -1
+	return -1, -1
+}
+
+func referenceStart(content []byte, index int) bool {
+	return index == 0 || strings.IndexByte(" \t\r\n\f\"'`(=,>", content[index-1]) >= 0
 }
 
 func isAssetPathByte(b byte) bool {
@@ -280,21 +296,24 @@ func isAssetPathByte(b byte) bool {
 		b == '.' || b == '_' || b == '-' || b == '/' || b == '~' || b == '%'
 }
 
-func replaceAssetReference(content, old, target []byte) []byte {
+func replaceAssetReference(content, old, target []byte, siteOrigin string) []byte {
 	var result []byte
 	start := 0
 	for start < len(content) {
-		index := referenceIndex(content[start:], old)
+		index, end := referenceSpan(content[start:], old, siteOrigin)
 		if index < 0 {
 			break
 		}
-		index += start
+		// Same-origin output must keep absolute metadata URLs absolute.
+		if end-index > len(old) && bytes.HasPrefix(target, []byte("/")) && !bytes.HasPrefix(target, []byte("//")) {
+			index = end - len(old)
+		}
 		if result == nil {
 			result = make([]byte, 0, len(content)+len(target))
 		}
-		result = append(result, content[start:index]...)
+		result = append(result, content[start:start+index]...)
 		result = append(result, target...)
-		start = index + len(old)
+		start += end
 	}
 	if result == nil {
 		return content
@@ -316,7 +335,7 @@ func (r *revisioner) dependencies(current asset, content []byte) []replacement {
 			continue
 		}
 		for _, reference := range assetReferences(sourceURL) {
-			if referenceIndex(content, []byte(reference)) >= 0 {
+			if index, _ := referenceSpan(content, []byte(reference), r.siteOrigin); index >= 0 {
 				replacements = append(replacements, replacement{old: reference, url: dependency.url})
 			}
 		}
@@ -330,7 +349,7 @@ func (r *revisioner) dependencies(current asset, content []byte) []replacement {
 			rel = "./" + rel
 		}
 		for _, reference := range assetReferences(rel) {
-			if referenceIndex(content, []byte(reference)) >= 0 {
+			if index, _ := referenceSpan(content, []byte(reference), ""); index >= 0 {
 				replacements = append(replacements, replacement{old: reference, url: dependency.url})
 			}
 		}
@@ -345,7 +364,7 @@ func (r *revisioner) dependencies(current asset, content []byte) []replacement {
 			rel = "./" + rel
 		}
 		for _, reference := range assetReferences(rel) {
-			if referenceIndex(content, []byte(reference)) >= 0 {
+			if index, _ := referenceSpan(content, []byte(reference), ""); index >= 0 {
 				target := sourceURL
 				if r.namespace != nil {
 					target = encodeAssetPath(target)
@@ -406,7 +425,7 @@ func (r *revisioner) writeAsset(sourceURL string) (string, error) {
 					return "", err
 				}
 			}
-			content = replaceAssetReference(content, []byte(replacement.old), []byte(dependencyURL))
+			content = replaceAssetReference(content, []byte(replacement.old), []byte(dependencyURL), r.siteOrigin)
 		}
 	}
 
@@ -492,7 +511,7 @@ func isReferenceSource(path string) bool {
 	}
 }
 
-func repFile(path string, manifest map[string]string) error {
+func repFile(path string, manifest map[string]string, siteOrigin string) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -506,7 +525,7 @@ func repFile(path string, manifest map[string]string) error {
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
 	for _, sourceURL := range keys {
 		for _, reference := range assetReferences(sourceURL) {
-			content = replaceAssetReference(content, []byte(reference), []byte(manifest[sourceURL]))
+			content = replaceAssetReference(content, []byte(reference), []byte(manifest[sourceURL]), siteOrigin)
 		}
 	}
 	if bytes.Equal(content, original) {
@@ -520,7 +539,7 @@ func repFile(path string, manifest map[string]string) error {
 	return os.WriteFile(path, content, info.Mode().Perm())
 }
 
-func useman(manifest map[string]string, baseDir, srcDir, destDir string) error {
+func useman(manifest map[string]string, baseDir, srcDir, destDir, siteOrigin string) error {
 	sourceRoot := filepath.Clean(filepath.Join(baseDir, srcDir))
 	destinationRoot := filepath.Clean(filepath.Join(baseDir, destDir))
 
@@ -535,7 +554,7 @@ func useman(manifest map[string]string, baseDir, srcDir, destDir string) error {
 		if !entry.Type().IsRegular() || !isReferenceSource(path) {
 			return nil
 		}
-		if err := repFile(path, manifest); err != nil {
+		if err := repFile(path, manifest, siteOrigin); err != nil {
 			return fmt.Errorf("rewriting %s: %w", path, err)
 		}
 		return nil
@@ -599,6 +618,7 @@ func discoverConfig(siteroot string) string {
 type flagSet struct {
 	fs                *flag.FlagSet
 	cdn               string
+	siteOrigin        string
 	src               string
 	dest              string
 	revInclude        patternFlags
@@ -618,6 +638,7 @@ func mergeSettings(baseDir string, defaults, fileCfg *Config, fs *flagSet, expli
 		Src:     *defaults.Src,
 		Dest:    *defaults.Dest,
 	}
+	siteOrigin := defaults.SiteOrigin
 	revInclude, revExclude := defaults.RevInclude, defaults.RevExclude
 	rewriteExtensions := defaults.RewriteExtensions
 	externalHosts := defaults.ExternalHosts
@@ -625,6 +646,9 @@ func mergeSettings(baseDir string, defaults, fileCfg *Config, fs *flagSet, expli
 	if fileCfg != nil {
 		if fileCfg.Cdn != nil {
 			settings.Cdn = *fileCfg.Cdn
+		}
+		if fileCfg.SiteOrigin != nil {
+			siteOrigin = fileCfg.SiteOrigin
 		}
 		if fileCfg.Src != nil {
 			settings.Src = *fileCfg.Src
@@ -650,6 +674,17 @@ func mergeSettings(baseDir string, defaults, fileCfg *Config, fs *flagSet, expli
 	}
 	if explicit["cdn"] {
 		settings.Cdn = fs.cdn
+	}
+	if explicit["site-origin"] {
+		siteOrigin = &fs.siteOrigin
+	}
+	if siteOrigin != nil && *siteOrigin != "" {
+		u, err := url.Parse(*siteOrigin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+			u.User != nil || (u.Path != "" && u.Path != "/") || strings.ContainsAny(*siteOrigin, "?#") {
+			return Settings{}, errors.New("site_origin must be an HTTP(S) origin without credentials, path, query, or fragment")
+		}
+		settings.SiteOrigin = strings.TrimSuffix(*siteOrigin, "/")
 	}
 	if explicit["src"] {
 		settings.Src = fs.src
@@ -783,6 +818,7 @@ func loadSettings(args []string) (Settings, error) {
 	}
 	fs := &flagSet{fs: flag.NewFlagSet("cdnware", flag.ContinueOnError)}
 	fs.fs.StringVar(&fs.cdn, "cdn", *defaults.Cdn, "CDN base URL")
+	fs.fs.StringVar(&fs.siteOrigin, "site-origin", "", "site origin for absolute asset URLs (e.g. https://example.com)")
 	fs.fs.StringVar(&fs.src, "src", *defaults.Src, "source directory for assets, relative to SITEROOT")
 	fs.fs.StringVar(&fs.dest, "dest", *defaults.Dest, "destination directory for revisioned assets, relative to SITEROOT")
 	fs.fs.Var(&fs.revInclude, "rev-include", "glob of source-relative paths to revise (repeatable, e.g. **/*.css); empty revises nothing")

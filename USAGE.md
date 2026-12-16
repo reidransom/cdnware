@@ -48,7 +48,7 @@ contain credentials, a query, or a fragment. Its path cannot contain empty
 interior segments, dot segments, backslashes, or percent-encoded separators.
 The former `asset_prefix` setting is no longer accepted; put the public path in
 `cdn_base_url` instead.
-Shared `[cdnware]` accepts `src`, `dest`, `rev_include`, `rev_exclude`,
+Shared `[cdnware]` accepts `site_origin`, `src`, `dest`, `rev_include`, `rev_exclude`,
 `rewrite_extensions`, `external_hosts`, and `google_fonts`; it does not accept
 standalone `cdn`. Unknown transformation/target fields and malformed typed data
 are errors; unrelated project tables are ignored without logging their values.

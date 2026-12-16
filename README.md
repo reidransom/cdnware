@@ -26,6 +26,12 @@ $ cdnware --cdn https://cdn.example.com/some-path _site
 
 Every file in `_site/assets` is copied directly into `_site/assets-rev` with an 8-character content hash, flattening nested source directories. Manifest keys retain their original source paths. References in the generated site and between textual assets are rewritten before hashing, including responsive-image `srcset` URLs and relative JavaScript imports. The source assets remain unchanged, and a JSON manifest is printed to standard output. Assets with the same basename and identical rewritten bytes share an output file; conflicting bytes at the same revisioned filename fail the command rather than overwrite it.
 
+Absolute URLs are left alone by default. Set `site_origin = "https://example.com"`
+to rewrite absolute asset URLs from that origin, including social metadata.
+For example, `https://example.com/assets/share.jpg` becomes the full revisioned
+CDN URL. Without a CDN, the revisioned URL keeps the original origin. Other
+origins are never matched by their path alone.
+
 If the site has no `assets` directory (or no configured `src` directory),
 cdnware prints an empty `{}` manifest. No destination directory is created
 when there are no assets to revise.
@@ -104,6 +110,7 @@ flag forms work (including `--name=value`); put flags before SITEROOT. Precedenc
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--cdn` | `""` | CDN base URL |
+| `--site-origin` | `""` | HTTP(S) origin of local absolute asset URLs, including port if present |
 | `--src` | `assets` | Source asset directory (relative to SITEROOT) |
 | `--dest` | `assets-rev` | Destination directory for revisioned assets |
 | `--rev-include` | _all files_ | Repeatable source-relative glob, e.g. `--rev-include '**/*.css'`; `--rev-include ''` revises none |
